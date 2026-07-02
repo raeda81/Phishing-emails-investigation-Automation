@@ -1,0 +1,970 @@
+{
+  "name": "Phishing emails investigation Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "mail ",
+        "formDescription": "mail submitting for investigation ",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Enter your mail",
+              "fieldType": "file"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [
+        -2240,
+        1584
+      ],
+      "id": "15ae8b2f-1046-4475-afe7-b4486439f5dc",
+      "name": "On form submission",
+      "webhookId": "613e78e1-ebfd-449c-8404-e111e88a03eb",
+      "alwaysOutputData": false,
+      "retryOnFail": false,
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "jsCode": "const buffer = await this.helpers.getBinaryDataBuffer(0, 'Enter_your_mail');\nconst rawEml = buffer.toString('utf8');\n\n// 1. Identify where the headers end and body begins\nconst dividerMatch = rawEml.match(/\\r?\\n\\r?\\n/);\nconst dividerIndex = dividerMatch ? dividerMatch.index : -1;\n\nlet headerSection = \"\";\nlet bodySection = \"\";\n\nif (dividerIndex !== -1) {\n    headerSection = rawEml.substring(0, dividerIndex);\n    bodySection = rawEml.substring(dividerIndex + dividerMatch[0].length);\n} else {\n    headerSection = rawEml;\n    bodySection = \"\";\n}\n\n// 2. Cleanly parse headers (Your working logic)\nconst headers = {};\nconst headerLines = headerSection.split(/\\r?\\n/);\nlet currentKey = \"\";\n\nheaderLines.forEach(line => {\n    if (/^\\s+/.test(line) && currentKey) {\n        headers[currentKey] += \" \" + line.trim();\n    } else {\n        const colonIndex = line.indexOf(':');\n        if (colonIndex !== -1) {\n            currentKey = line.substring(0, colonIndex).trim();\n            const value = line.substring(colonIndex + 1).trim();\n            headers[currentKey] = value;\n        }\n    }\n});\n\n// 3. New: Scrape Attachments from the bodySection\nconst boundaryMatch = (headers['Content-Type'] || '').match(/boundary=\"?([^\";\\n]+)\"?/i);\nconst boundary = boundaryMatch ? boundaryMatch[1] : null;\n\nlet attachments = [];\nif (boundary) {\n    const parts = bodySection.split(`--${boundary}`);\n    parts.forEach(part => {\n        if (part.includes('Content-Disposition: attachment')) {\n            const nameMatch = part.match(/filename=\"?([^\";\\n]+)\"?/i);\n            const contentParts = part.split(/\\r?\\n\\r?\\n/);\n            attachments.push({\n                filename: nameMatch ? nameMatch[1] : 'attachment.bin',\n                // This captures the base64 data and cleans up newlines\n                base64: contentParts.slice(1).join('').replace(/\\r?\\n|\\r/g, '').trim()\n            });\n        }\n    });\n}\n\nreturn {\n  message_info: {\n    subject: headers['Subject'] || 'No Subject',\n    from: headers['From'] || 'Unknown',\n    to: headers['To'] || 'Unknown',\n    date: headers['Date'] || 'Unknown',\n  },\n  headers: headers,\n  full_raw_body: bodySection,\n  attachments: attachments, // New field with your files\n  attachment_count: attachments.length\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1232,
+        1584
+      ],
+      "id": "cbd83751-e9b6-4dad-88af-15597f9d4c32",
+      "name": "Getting the all Fields from the .eml"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean the from field to get JUST the email address\nconst fromField = $json.message_info.from; \nconst emailMatch = fromField.match(/([a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\\.[a-zA-Z0-9._-]+)/);\nconst cleanEmail = emailMatch ? emailMatch[1] : fromField;\n\nconst parts = cleanEmail.split('@');\nconst domain = parts.length > 1 ? parts[1].toLowerCase().trim() : '';\n\nreturn {\n  sender: parts[0],\n  sender_domain: domain\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -800,
+        352
+      ],
+      "id": "9d0a1a2a-517a-4c98-802e-e866ca9914e1",
+      "name": "From | Sender domain "
+    },
+    {
+      "parameters": {
+        "curlImport": "",
+        "httpVariantWarning": "",
+        "method": "POST",
+        "url": "=https://www.virustotal.com/api/v3/urls",
+        "": "",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "provideSslCertificates": false,
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.sender_domain }}"
+            }
+          ]
+        },
+        "sendHeaders": false,
+        "sendBody": false,
+        "options": {},
+        "infoMessage": ""
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        64,
+        128
+      ],
+      "id": "2daf4bb2-c7a2-4809-ba8b-3f415759e7fc",
+      "name": "VirusTotal HTTP Request",
+      "extendsCredential": "virusTotalApi",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/analyses/{{ $json.data.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "resource",
+              "value": "https://developers.virustotal.com/v2.0/reference/url-report"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ffab4ba2-85b5-4cbf-85e9-4dcd2d126e21",
+      "name": "VirusTotal: Get report",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1024,
+        128
+      ],
+      "typeVersion": 4.1,
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "curlImport": "",
+        "httpVariantWarning": "",
+        "method": "POST",
+        "url": "=https://www.virustotal.com/api/v3/urls",
+        "": "",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "provideSslCertificates": false,
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.originating_ip }}"
+            }
+          ]
+        },
+        "sendHeaders": false,
+        "sendBody": false,
+        "options": {},
+        "infoMessage": ""
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        112,
+        1056
+      ],
+      "id": "0a1738c1-4b1a-41eb-9ecd-7ec61661ead3",
+      "name": "VirusTotal HTTP Request1",
+      "extendsCredential": "virusTotalApi",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Get the headers object\nconst headers = $json.headers;\n\n// 2. Use Authentication-Results first\n// fallback to ARC-Authentication-Results if missing\nconst authHeader =\n    headers['Authentication-Results'] ||\n    headers['ARC-Authentication-Results'] ||\n    \"\";\n\n// 3. Extract DKIM, SPF, DMARC\nconst dkim = authHeader.match(/dkim=([a-z]+)/i);\nconst spf = authHeader.match(/spf=([a-z]+)/i);\nconst dmarc = authHeader.match(/dmarc=([a-z]+)/i);\n\n// 4. Extract originating IP\n// searches for: designates X.X.X.X\nconst ipMatch = authHeader.match(/designates\\s+([\\d\\.]+)/i);\n\nreturn {\n    dkim: dkim ? dkim[1].toLowerCase() : \"not found\",\n    spf: spf ? spf[1].toLowerCase() : \"not found\",\n    dmarc: dmarc ? dmarc[1].toLowerCase() : \"not found\",\n    originating_ip: ipMatch ? ipMatch[1] : \"Not Found\",\n    has_header_data: authHeader ? \"Yes\" : \"No\"\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -704,
+        1216
+      ],
+      "id": "a6ea27e4-8f11-4389-8afc-5ef69b0061ce",
+      "name": "ARC-Authentication-Results"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Get headers from previous node\nconst headers = $json.headers;\n\n// 2. Extract 'From' and 'Return-Path'\nconst fromField = headers['From'] || \"\";\nconst returnPathField = headers['Return-Path'] || \"\";\n\n// Function to extract only the domain from an email string\nconst extractDomain = (emailString) => {\n    // 1. Extract email from <brackets> if present\n    const email = emailString.match(/<([^>]+)>/) ? emailString.match(/<([^>]+)>/)[1] : emailString;\n    // 2. Split by @ and take the last part\n    const parts = email.trim().split('@');\n    return parts.length > 1 ? parts[1].toLowerCase() : null;\n};\n\nconst fromDomain = extractDomain(fromField);\nconst returnPathDomain = extractDomain(returnPathField);\n\n// 3. Comparison Logic (Domain Level)\nconst isMatch = (fromDomain && returnPathDomain) && (fromDomain === returnPathDomain);\n\nreturn {\n    from_domain: fromDomain || \"not found\",\n    return_path_domain: returnPathDomain || \"not found\",\n    comparison_result: isMatch ? \"Return path and sender are equal\" : \"The return path is different from sender\",\n    is_spoofed: isMatch ? \"No\" : \"Yes\"\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        2032
+      ],
+      "id": "754da6e4-d9e0-41ae-8153-96386f3b5fde",
+      "name": "return path and sender "
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Get headers from previous node\nconst headers = $json.headers;\n\n// 2. Extract 'From' and 'Reply-To'\nconst fromField = headers['From'] || \"\";\nconst replyToField = headers['Reply-To'] || \"\";\n\n// Function to extract only the domain after @\nconst extractDomain = (emailString) => {\n    if (!emailString || emailString.trim() === \"\") return null;\n    const email = emailString.match(/<([^>]+)>/) ? emailString.match(/<([^>]+)>/)[1] : emailString;\n    const parts = email.trim().split('@');\n    return parts.length > 1 ? parts[1].toLowerCase() : null;\n};\n\nconst fromDomain = extractDomain(fromField);\nconst replyToDomain = extractDomain(replyToField);\n\n// 3. Logic based on your requirements\nlet finalOutput = \"\";\n\nif (!replyToField || replyToField.trim() === \"\") {\n    finalOutput = \"NO Reply-To Field Found\";\n} else {\n    if (fromDomain === replyToDomain) {\n        finalOutput = \"Sender and Reply to are Equal\";\n    } else {\n        // Here we print the message with both values included\n        finalOutput = `Sender and Reply to are Different (From: ${fromDomain} | Reply-To: ${replyToDomain})`;\n    }\n}\n\nreturn {\n    comparison_result: finalOutput,\n    is_suspicious: (replyToField && fromDomain !== replyToDomain) ? \"Yes\" : \"No\"\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        2496
+      ],
+      "id": "7ddfc54f-fa37-4e7c-bf84-8c2d7ed76f50",
+      "name": "sender and reply-to"
+    },
+    {
+      "parameters": {
+        "url": "https://api.abuseipdb.com/api/v2/check",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ipAddress",
+              "value": "={{ $json.originating_ip }}"
+            },
+            {
+              "name": "maxAgeInDays",
+              "value": "90"
+            },
+            {
+              "name": "verbose"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Key",
+              "value": "61b5f8bacdef0cc1ab4b53d100df207baffabf8d6643470a7cc2739bfb8aa1ac27f4542f4d845391"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        528,
+        1568
+      ],
+      "id": "a76e908d-fd05-4caf-b273-2c1fb0cf80d9",
+      "name": "Abuse DP - Sender IP reputation"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/analyses/{{ $json.data.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "resource",
+              "value": "https://developers.virustotal.com/v2.0/reference/url-report"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cdf60fd9-b31b-40ac-8081-98c46ed2c7d1",
+      "name": "VirusTotal: Get report1 | Sender IP reputation",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1056,
+        1056
+      ],
+      "typeVersion": 4.1,
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\n// Loop through each item from the RDAP node\nfor (const item of $input.all()) {\n  const data = item.json;\n  \n  // 1. Extract core events and status\n  const events = data.events || [];\n  const status = data.status || [];\n  const registration = events.find(e => e.eventAction === 'registration');\n  const lastUpdate = events.find(e => e.eventAction === 'last changed');\n  \n  // 2. Identify the Registrar (e.g., GoDaddy, Namecheap)\n  const registrarEntity = data.entities?.find(e => e.roles?.includes('registrar'));\n  const registrarName = registrarEntity?.vcardArray?.[1]?.find(v => v[0] === 'fn')?.[3] || \"Unknown Registrar\";\n\n  // 3. Date & Age Calculations\n  const createdDate = registration ? registration.eventDate : null;\n  const updatedDate = lastUpdate ? lastUpdate.eventDate : null;\n  \n  let ageDays = null;\n  let daysSinceUpdate = null;\n  const today = new Date();\n\n  if (createdDate) {\n    ageDays = Math.floor((today - new Date(createdDate)) / (1000 * 60 * 60 * 24));\n  }\n  if (updatedDate) {\n    daysSinceUpdate = Math.floor((today - new Date(updatedDate)) / (1000 * 60 * 60 * 24));\n  }\n\n  // 4. SOC Risk & Security Alert Logic\n  let riskScore = 0;\n  let riskReasons = [];\n  let security_alert = \"✅ MATURE DOMAIN\";\n\n  // Check if domain is new (High Risk)\n  if (ageDays !== null && ageDays < 30) { \n    riskScore += 70; \n    riskReasons.push(\"New Domain (<30d)\");\n    security_alert = \"🚩 HIGH RISK: NEW DOMAIN\";\n  } \n  // Check for very recent updates (Potential Hijack/Shadowing)\n  else if (daysSinceUpdate !== null && daysSinceUpdate < 7) {\n    riskScore += 30;\n    riskReasons.push(\"Recent Update (<7d)\");\n    security_alert = \"⚠️ SUSPICIOUS: RECENT UPDATE\";\n  }\n\n  // 5. Build the output object\n  results.push({\n    json: {\n      domain: data.ldhName || \"unknown\",\n      security_alert: security_alert,\n      risk_score: riskScore,\n      domain_age_days: ageDays,\n      days_since_last_update: daysSinceUpdate,\n      registrar: registrarName,\n      created_date: createdDate,\n      epp_status: status.join(', '),\n      nameservers: data.nameservers?.map(ns => ns.ldhName).join(', ') || \"None\",\n      risk_assessment: riskReasons.length > 0 ? riskReasons.join(' | ') : \"Low Risk Profile\"\n    }\n  });\n}\n\n// 6. Return the final list to n8n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        544
+      ],
+      "id": "e9b55dcd-4da5-4750-a55f-0daaa06b5578",
+      "name": "Code in JavaScript",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "=https://rdap.org/domain/{{ $json.sender_domain }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        64,
+        544
+      ],
+      "id": "e8b4db5f-acfa-4f51-89f2-aba2a92a16b1",
+      "name": "creation date and risk assessment | icann",
+      "retryOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. الحصول على المحتوى وتنظيفه\nlet content = $input.item.json.full_raw_body || \"\";\ncontent = content.replace(/=\\s*\\n/g, '').replace(/=A0/g, ' ');\n\n// 2. استخراج الروابط\nconst urlRegex = /https?:\\/\\/[^\\s\"<>)]+/g;\nconst foundLinks = content.match(urlRegex) || [];\n\n// 3. إزالة التكرار\nconst uniqueLinks = [...new Set(foundLinks)];\n\n// 4. تحويل كل رابط إلى Item منفصل بالمفتاح المطلوب\nreturn uniqueLinks.map((link, index) => {\n  const keyName = `Link ${index + 1}`;\n  return {\n    json: {\n      [keyName]: link // هنا سيتم تسمية المفتاح Link 1, Link 2...\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -592,
+        3088
+      ],
+      "id": "06f8d9a9-85fd-4528-964d-423f6d25ef29",
+      "name": "Code in JavaScript7"
+    },
+    {
+      "parameters": {
+        "curlImport": "",
+        "httpVariantWarning": "",
+        "method": "POST",
+        "url": "=https://www.virustotal.com/api/v3/urls",
+        "": "",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "provideSslCertificates": false,
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.url }}"
+            }
+          ]
+        },
+        "sendHeaders": false,
+        "sendBody": false,
+        "options": {},
+        "infoMessage": ""
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        304,
+        3120
+      ],
+      "id": "3621f6be-6937-41a7-8439-a7623fd70260",
+      "name": "VirusTotal HTTP Request2",
+      "extendsCredential": "virusTotalApi",
+      "executeOnce": false,
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/analyses/{{ $json.data.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "resource",
+              "value": "https://developers.virustotal.com/v2.0/reference/url-report"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "894effbb-8a16-4785-a197-f8cb7f2ed9e7",
+      "name": "VirusTotal: Get report1",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1200,
+        3120
+      ],
+      "typeVersion": 4.1,
+      "credentials": {
+        "virusTotalApi": {
+          "id": "iJR2U6aFFTh4iYhE",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parse the stringified 'data' field into a real JSON object\nconst rawData = $input.item.json.data;\nconst parsedData = JSON.parse(rawData);\n\nreturn {\n  queue_id: parsedData.queue_id,\n  report_id: parsedData.report_id,\n  status: parsedData.status,\n  url: parsedData.url.addr\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        592,
+        3584
+      ],
+      "id": "ad8c5c90-5a28-4796-bea5-63d046a05476",
+      "name": "Code in JavaScript8"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.urlquery.net/public/v1/report/{{ $json.report_id }}/overview",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1264,
+        3952
+      ],
+      "id": "b0aa14c2-e3be-4eee-80b1-59242d1634a5",
+      "name": "HTTP Request1",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "QV3UPs7LQL4SvlGO",
+          "name": "Header Auth account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.urlquery.net/public/v1/submit/url",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $json.url }}"
+            },
+            {
+              "name": "referer"
+            },
+            {
+              "name": "access",
+              "value": "public"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        240,
+        3584
+      ],
+      "id": "d515bd25-8594-4420-93ea-fbd63ea24d14",
+      "name": "urlquery.net",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "XclqlReWWAdyp1q1",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 80
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        3648
+      ],
+      "id": "ad2829d8-a919-4eb5-99fa-9681c38ec878",
+      "name": "Wait",
+      "webhookId": "b472cbd9-6061-4905-8049-65133d1e64e8"
+    },
+    {
+      "parameters": {
+        "content": "## Sender domain Reputation \n\nthis Line checking the reputation of the sender domain through Virus Total",
+        "height": 320,
+        "width": 1200,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "5ad33e59-411c-46b3-ac82-aebbe80880b0",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "Getting the creation date from rdap.org ",
+        "height": 272,
+        "width": 1200
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        16,
+        496
+      ],
+      "id": "2bd20504-2ba6-41c6-b194-bf446afd7648",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## the IP of Sender domain Reputation \n\nthis Line checking the reputation of the IP sender domain through Virus Total",
+        "height": 320,
+        "width": 1200,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        48,
+        992
+      ],
+      "id": "4956d7f2-819c-47aa-9b6c-28969a5bffe2",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## Headers \nextracting  all headers from mail",
+        "height": 288,
+        "width": 272,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -784,
+        1104
+      ],
+      "id": "6974a939-1104-4403-b273-d8b8737b224a",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## the IP of Sender domain Reputation --------------------   Double Check from abuse DP \n\nthis Line checking the reputation of the IP sender domain through Abuse   ",
+        "height": 320,
+        "width": 976,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        144,
+        1440
+      ],
+      "id": "5f125117-8910-4cc5-8503-739e777220fc",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "##Comparing between the sender and return path \nthis is one of the most effective detail to take care of it, that if the return path is something different than the sender ",
+        "height": 336,
+        "width": 1216,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -64,
+        1936
+      ],
+      "id": "2d4e43a9-72a5-4e15-b9b8-80f333fd3763",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "content": "##Comparing between the sender and reply-to \n",
+        "height": 304,
+        "width": 1216,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -64,
+        2368
+      ],
+      "id": "7e7c6ce2-3718-4959-8d41-158505e50633",
+      "name": "Sticky Note6"
+    },
+    {
+      "parameters": {
+        "content": "##checking the reputation for the domains inside the body on Virus Total \n",
+        "height": 320,
+        "width": 1216,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        256,
+        3008
+      ],
+      "id": "e1585745-7c3c-4f2a-b313-c2d48d1ed193",
+      "name": "Sticky Note7"
+    },
+    {
+      "parameters": {
+        "content": "##urlquery.net\nthis is the Sandbox \nthis line is quiring all the links inside the email to the urlquery sandbox \ntry to run any link on any sandbox like any run or urlquery  itself with the gui website, each link will take about 3 minutes at minimum \n\nso this explains why this line will take just a few time more than any nodes inside the project, due to the \"Get\" function get the all data \navailable  for each link inside the email, so please be patient and if the get node fail just wait about 2~3 min and run the \"Get node\" again and it will output data of the all links  ",
+        "height": 432,
+        "width": 1216,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        3392
+      ],
+      "id": "cc82080b-855a-46c4-982b-670d3fca52c0",
+      "name": "Sticky Note8"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1680,
+        1312
+      ],
+      "id": "2486c0ce-6476-426a-98a0-9626888fdaf1",
+      "name": "sender IP reputation"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1648,
+        2272
+      ],
+      "id": "4f5b514f-7666-462c-9b3b-dcaed44fa23e",
+      "name": "sender VS return-path VS reply-to"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst results = [];\n\nfor (const item of items) {\n\n    const values = Object.values(item.json);\n    const linkValue = values[0];\n\n    if (linkValue) {\n        results.push({\n            json: {\n                url: linkValue,\n                status: \"Link found\"\n            }\n        });\n    } else {\n        results.push({\n            json: {\n                url: null,\n                status: \"No URL Found\"\n            }\n        });\n    }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        3472
+      ],
+      "id": "81a6bcdc-ec66-4948-8a18-0e20bf7862aa",
+      "name": "Links cheacker "
+    },
+    {
+      "parameters": {
+        "content": "this project created by: Raed Ahmed \nCybersecurity title: SOC Analyst \nLinkedIn: https://www.linkedin.com/in/raed-ahmed-soc/ \n\n\n\n",
+        "height": 128,
+        "width": 432,
+        "color": 2
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2272,
+        1296
+      ],
+      "id": "89ef0dde-5845-4b58-b155-b3637fcaa01d",
+      "name": "Sticky Note9"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Getting the all Fields from the .eml",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Getting the all Fields from the .eml": {
+      "main": [
+        [
+          {
+            "node": "From | Sender domain ",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "ARC-Authentication-Results",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "return path and sender ",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "sender and reply-to",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code in JavaScript7",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "From | Sender domain ": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal HTTP Request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "creation date and risk assessment | icann",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal: Get report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal HTTP Request1": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal: Get report1 | Sender IP reputation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ARC-Authentication-Results": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal HTTP Request1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Abuse DP - Sender IP reputation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "return path and sender ": {
+      "main": [
+        [
+          {
+            "node": "sender VS return-path VS reply-to",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "sender and reply-to": {
+      "main": [
+        [
+          {
+            "node": "sender VS return-path VS reply-to",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Abuse DP - Sender IP reputation": {
+      "main": [
+        [
+          {
+            "node": "sender IP reputation",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "VirusTotal: Get report1 | Sender IP reputation": {
+      "main": [
+        [
+          {
+            "node": "sender IP reputation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "creation date and risk assessment | icann": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript7": {
+      "main": [
+        [
+          {
+            "node": "Links cheacker ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal HTTP Request2": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal: Get report1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript8": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "urlquery.net": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript8",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Links cheacker ": {
+      "main": [
+        [
+          {
+            "node": "urlquery.net",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "VirusTotal HTTP Request2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "8124e6a7-aca0-4360-8a50-062a9584e57b",
+  "meta": {
+    "instanceId": "c736e4b02ba22485e056b8350378e8b96974f0ac5392676b40feb2d630e113ba"
+  },
+  "id": "6E7sSKm4ePdNFUPO",
+  "tags": []
+}
